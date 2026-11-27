@@ -15,6 +15,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <ros_interfaces/chassis_odometry.hpp>
 #include <ros_interfaces/msg/behavior.hpp>
 #include <ros_interfaces/msg/game_info.hpp>
 #include <ros_interfaces/msg/radar_info.hpp>
@@ -92,8 +93,9 @@ public:
 
     const auto cmd_topic = declare_parameter<std::string>("cmd_topic", "/cmd_vel_mpc");
     command_timeout_ = declare_parameter<double>("command_timeout", 0.15);
-    const auto odom_topic = declare_parameter<std::string>("odom_topic", "/aft_mapped_to_init");
+    const auto odom_topic = declare_parameter<std::string>("odom_topic", "/chassis/odom");
     const auto odom_frame = declare_parameter<std::string>("odom_frame", "camera_init");
+    const auto chassis_frame = declare_parameter<std::string>("chassis_frame", "base_link");
     odom_timeout_ = declare_parameter<double>("odom_timeout", 0.3);
     rotate_latency_ = declare_parameter<double>("rotate_latency", 0.02);
     chassis_yaw_offset_ = declare_parameter<double>("chassis_yaw_offset", 0.0);
@@ -118,18 +120,25 @@ public:
       });
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(odom_topic,
       rclcpp::SensorDataQoS().keep_last(1),
-      [this, odom_frame](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+      [this, odom_frame, chassis_frame](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
         const auto & q = msg->pose.pose.orientation;
         const double norm = std::hypot(std::hypot(q.w, q.x), std::hypot(q.y, q.z));
-        const double rate = msg->twist.twist.angular.z;
-        if (msg->header.frame_id != odom_frame || !std::isfinite(norm) || norm < 1.0e-6 ||
-            !std::isfinite(rate)) {
+        const auto & angular = msg->twist.twist.angular;
+        if (msg->header.frame_id != odom_frame || msg->child_frame_id != chassis_frame ||
+            !std::isfinite(norm) || norm < 1.0e-6 || !std::isfinite(angular.x) ||
+            !std::isfinite(angular.y) || !std::isfinite(angular.z)) {
           heading_ = {};
           return;
         }
         const double w = q.w / norm, x = q.x / norm, y = q.y / norm, z = q.z / norm;
-        heading_.yaw = std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
-        heading_.yaw_rate = rate;
+        auto normalized = *msg;
+        normalized.pose.pose.orientation.w = w;
+        normalized.pose.pose.orientation.x = x;
+        normalized.pose.pose.orientation.y = y;
+        normalized.pose.pose.orientation.z = z;
+        const auto state = ros_interfaces::chassisStateInWorld(normalized);
+        heading_.yaw = state.yaw;
+        heading_.yaw_rate = state.yawRate;
         heading_.stamp = rclcpp::Time(msg->header.stamp, get_clock()->get_clock_type()).seconds();
         heading_.received = steadySeconds();
       });

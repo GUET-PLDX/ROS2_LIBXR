@@ -1,4 +1,8 @@
+#include "message.hpp"
 #include "ros2_libxr/navigation_link.hpp"
+
+#include <array>
+#include <vector>
 
 #include <chrono>
 #include <cmath>
@@ -24,14 +28,19 @@ protected:
   {
     bridge_ = ros2_libxr::createNavigationLink([this](const auto & command, const auto & behavior) {
       command_ = command;
+      packet_.resize(LibXR::Topic::PACK_BASE_SIZE + sizeof(command));
+      LibXR::Topic::PackData(LibXR::CRC32::Calculate("nav_data", 8),
+        {packet_.data(), packet_.size()},
+        LibXR::MicrosecondTimestamp(123),
+        {&command, sizeof(command)});
+      output_time_ = input_ ? input_->now().seconds() : 0.0;
       wire_behavior_ = behavior;
       ++outputs_;
     });
     input_ = std::make_shared<rclcpp::Node>("tunnel_command_input");
     velocity_ =
       input_->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel_mpc", rclcpp::SensorDataQoS());
-    odometry_ =
-      input_->create_publisher<nav_msgs::msg::Odometry>("/aft_mapped_to_init", rclcpp::SensorDataQoS());
+    odometry_ = input_->create_publisher<nav_msgs::msg::Odometry>("/chassis/odom", rclcpp::SensorDataQoS());
     behavior_ = input_->create_publisher<ros_interfaces::msg::Behavior>("/sentry/behaivor_send", 10);
     executor_.add_node(bridge_);
     executor_.add_node(input_);
@@ -71,10 +80,17 @@ protected:
   void publishInputs()
   {
     nav_msgs::msg::Odometry odom;
-    odom.header.stamp = input_->now();
+    last_odom_stamp_ = input_->now().seconds() - odom_age_;
+    odom.header.stamp = rclcpp::Time(static_cast<int64_t>(last_odom_stamp_ * 1e9));
     odom.header.frame_id = "camera_init";
-    odom.pose.pose.orientation.z = std::sin(yaw_ / 2.0);
-    odom.pose.pose.orientation.w = std::cos(yaw_ / 2.0);
+    odom.child_frame_id = "base_link";
+    // Rz(yaw) Rx(roll); the test can tilt chassis axes independently of yaw.
+    odom.pose.pose.orientation.x = std::cos(yaw_ / 2.0) * std::sin(roll_ / 2.0);
+    odom.pose.pose.orientation.y = std::sin(yaw_ / 2.0) * std::sin(roll_ / 2.0);
+    odom.pose.pose.orientation.z = std::sin(yaw_ / 2.0) * std::cos(roll_ / 2.0);
+    odom.pose.pose.orientation.w = std::cos(yaw_ / 2.0) * std::cos(roll_ / 2.0);
+    odom.twist.twist.angular.y = angular_y_;
+    odom.twist.twist.angular.z = angular_z_;
     if (publish_odometry_) {
       odometry_->publish(odom);
     }
@@ -102,7 +118,9 @@ protected:
   ros2_libxr::wire::ChassisTarget command_{};
   ros2_libxr::wire::BehaviorData wire_behavior_{};
   int outputs_{0};
-  double yaw_{0.0};
+  double yaw_{0.0}, roll_{0.0}, angular_y_{0.0}, angular_z_{0.0}, odom_age_{0.0};
+  double last_odom_stamp_{0.0}, output_time_{0.0};
+  std::vector<uint8_t> packet_;
   bool publish_velocity_{true}, publish_odometry_{true}, publish_behavior_{true};
 };
 
@@ -155,23 +173,37 @@ TEST_F(TunnelCommandTest, ForwardsStanceRequestsUnchanged)
 TEST_F(TunnelCommandTest, GyroSpeedUsesSignedRadiansPerSecondOnlyInGyroMode)
 {
   behavior_message_.gyro_vel = 60.0F;
-  ASSERT_TRUE(waitFor([this] { return matches(1.0F, -0.4F) && !wire_behavior_.gyro; }, true));
+  ASSERT_TRUE(waitFor(
+    [this] {
+      return matches(1.0F, -0.4F) && !wire_behavior_.gyro;
+    },
+    true));
 
   behavior_message_.use_gyro_mode = true;
   for (const float turns_per_second : {1.0F, -1.0F, 0.0F}) {
     behavior_message_.gyro_vel = 60.0F * turns_per_second;
     const float expected_yaw_rate = 2.0F * std::numbers::pi_v<float> * turns_per_second;
-    ASSERT_TRUE(waitFor([this, expected_yaw_rate] {
-      return matches(1.0F, -0.4F, expected_yaw_rate) && wire_behavior_.gyro;
-    }, true));
+    ASSERT_TRUE(waitFor(
+      [this, expected_yaw_rate] {
+        return matches(1.0F, -0.4F, expected_yaw_rate) && wire_behavior_.gyro;
+      },
+      true));
   }
 
-  for (const float invalid_rpm : {std::numeric_limits<float>::quiet_NaN(),
-         std::numeric_limits<float>::infinity(), 400.0F}) {
+  for (const float invalid_rpm :
+    {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 400.0F}) {
     behavior_message_.gyro_vel = 60.0F;
-    ASSERT_TRUE(waitFor([this] { return wire_behavior_.gyro; }, true));
+    ASSERT_TRUE(waitFor(
+      [this] {
+        return wire_behavior_.gyro;
+      },
+      true));
     behavior_message_.gyro_vel = invalid_rpm;
-    ASSERT_TRUE(waitFor([this] { return matches(1.0F, -0.4F) && !wire_behavior_.gyro; }, true));
+    ASSERT_TRUE(waitFor(
+      [this] {
+        return matches(1.0F, -0.4F) && !wire_behavior_.gyro;
+      },
+      true));
   }
 }
 
@@ -185,14 +217,20 @@ TEST_F(TunnelCommandTest, GyroSpeedExpiresIndependentlyOfNavigation)
   ASSERT_TRUE(waitFor(spinning, true));
 
   publish_behavior_ = false;
-  ASSERT_TRUE(waitFor([this] { return matches(1.0F, -0.4F) && !wire_behavior_.gyro; }, true));
+  ASSERT_TRUE(waitFor(
+    [this] {
+      return matches(1.0F, -0.4F) && !wire_behavior_.gyro;
+    },
+    true));
 
   publish_behavior_ = true;
   ASSERT_TRUE(waitFor(spinning, true));
   publish_velocity_ = false;
-  EXPECT_TRUE(waitFor([this] {
-    return !command_.speed && command_.wz == 0.0F && !wire_behavior_.gyro;
-  }, true));
+  EXPECT_TRUE(waitFor(
+    [this] {
+      return !command_.speed && command_.wz == 0.0F && !wire_behavior_.gyro;
+    },
+    true));
 }
 
 TEST_F(TunnelCommandTest, TunnelStateDoesNotOverrideNavigationCommand)
@@ -312,4 +350,80 @@ TEST_F(TunnelCommandTest, InvalidNavigationOrOdometryCannotBeRevivedByTunnelStat
     },
     true));
 }
+TEST_F(TunnelCommandTest, StationaryChassisIgnoresLidarSweepAtWireBoundary)
+{
+  auto raw_lio =
+    input_->create_publisher<nav_msgs::msg::Odometry>("/aft_mapped_to_init", rclcpp::SensorDataQoS());
+  velocity_message_.linear.y = 0.0;
+  // World +X remains chassis +X even while the IMU turns through these angles.
+  for (const double lidar_yaw : {0.0, M_PI / 6.0, -M_PI / 2.0, M_PI}) {
+    nav_msgs::msg::Odometry raw;
+    raw.header.stamp = input_->now();
+    raw.header.frame_id = "camera_init";
+    raw.child_frame_id = "body";
+    raw.pose.pose.orientation.z = std::sin(lidar_yaw / 2.0);
+    raw.pose.pose.orientation.w = std::cos(lidar_yaw / 2.0);
+    raw.twist.twist.angular.z = 2.0;
+    raw_lio->publish(raw);
+    ASSERT_TRUE(waitFor(
+      [this] {
+        return matches(1.0F, 0.0F);
+      },
+      true));
+    ASSERT_EQ(packet_.size(), LibXR::Topic::PACK_BASE_SIZE + 13);
+    // Literal IEEE754 bytes: vx=1, vy=0, wz=0.5, speed=true.
+    const std::array<uint8_t, 13> expected{0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 63, 1};
+    EXPECT_TRUE(std::equal(
+      expected.begin(), expected.end(), packet_.begin() + sizeof(LibXR::Topic::PackedDataHeader)));
+  }
+}
+
+TEST_F(TunnelCommandTest, TiltedChassisUsesBodyAngularAxesAndMeasurementAge)
+{
+  velocity_message_.linear.y = 0.0;
+  yaw_ = M_PI / 2.0;
+  roll_ = M_PI / 2.0;
+  // Body +Y is world +Z. A 0.1s old measurement plus 0.02s link delay
+  // predicts a yaw of pi/2 + 0.12 rad, while body angular.z is zero.
+  angular_y_ = 1.0;
+  odom_age_ = 0.1;
+  ASSERT_TRUE(waitFor(
+    [this] {
+      const double predicted = M_PI / 2.0 + output_time_ - last_odom_stamp_ + 0.02;
+      return command_.speed && std::abs(command_.vx - std::cos(predicted)) < 0.005 &&
+             std::abs(command_.vy + std::sin(predicted)) < 0.005 && command_.wz == 0.5F;
+    },
+    true));
+}
+
+TEST_F(TunnelCommandTest, ChassisRotationAndCombinedMotionPreserveWorldDirectionOnWire)
+{
+  auto raw_lio =
+    input_->create_publisher<nav_msgs::msg::Odometry>("/aft_mapped_to_init", rclcpp::SensorDataQoS());
+  velocity_message_.linear.y = 0.0;
+  for (const double joint_angle : {0.0, M_PI / 3.0}) {
+    yaw_ = M_PI / 2.0;
+    nav_msgs::msg::Odometry raw;
+    raw.header.frame_id = "camera_init";
+    raw.child_frame_id = "body";
+    raw.pose.pose.orientation.z = std::sin((yaw_ + joint_angle) / 2.0);
+    raw.pose.pose.orientation.w = std::cos((yaw_ + joint_angle) / 2.0);
+    raw.twist.twist.angular.z = joint_angle == 0.0 ? 0.0 : 4.0;
+    raw_lio->publish(raw);
+    ASSERT_TRUE(waitFor(
+      [this] {
+        return matches(0.0F, -1.0F);
+      },
+      true));
+    // Independent little-endian receiver decodes the actual packed payload.
+    ros2_libxr::wire::ChassisTarget received{};
+    ASSERT_TRUE(ros2_libxr::wire::DecodePayload(
+      packet_.data() + sizeof(LibXR::Topic::PackedDataHeader), sizeof(received), received));
+    EXPECT_NEAR(received.vx, 0.0F, 1e-6F);
+    EXPECT_FLOAT_EQ(received.vy, -1.0F);
+    EXPECT_FLOAT_EQ(received.wz, 0.5F);
+    EXPECT_TRUE(received.speed);
+  }
+}
+
 }  // namespace

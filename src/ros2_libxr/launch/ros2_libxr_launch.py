@@ -8,8 +8,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('cmd_topic', default_value='/cmd_vel_mpc'),
         DeclareLaunchArgument('command_timeout', default_value='0.15'),
-        DeclareLaunchArgument('odom_topic', default_value='/aft_mapped_to_init'),
+        DeclareLaunchArgument('odom_topic', default_value='/chassis/odom'),
         DeclareLaunchArgument('odom_frame', default_value='camera_init'),
+        DeclareLaunchArgument('chassis_frame', default_value='base_link'),
         DeclareLaunchArgument('odom_timeout', default_value='0.3'),
         DeclareLaunchArgument('rotate_latency', default_value='0.02'),
         DeclareLaunchArgument('chassis_yaw_offset', default_value='0.0'),
@@ -30,6 +31,7 @@ def generate_launch_description():
                 LaunchConfiguration('command_timeout'), value_type=float),
             'odom_topic': LaunchConfiguration('odom_topic'),
             'odom_frame': LaunchConfiguration('odom_frame'),
+            'chassis_frame': LaunchConfiguration('chassis_frame'),
             'odom_timeout': ParameterValue(
                 LaunchConfiguration('odom_timeout'), value_type=float),
             'rotate_latency': ParameterValue(
