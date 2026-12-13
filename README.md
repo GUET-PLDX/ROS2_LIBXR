@@ -9,15 +9,15 @@ its LibXR transport implementation.
 The bridge subscribes to `/cmd_vel_mpc` and `/sentry/behaivor_send` and
 publishes `nav_data` and `behavior_data` at 100 Hz over navigation USB CDC.
 `nav_data` uses a 13-byte packed velocity protocol: three float32 values for
-chassis-frame `vx`, `vy` (m/s) and `wz` (rad/s), followed by a validity flag. The bridge rotates
-the MPC's `camera_init` velocity using LIO yaw plus `chassis_yaw_offset` and
+chassis-frame `vx`, `vy` (m/s) and `wz` (rad/s), followed by a one-byte command
+validity flag `valid`. The bridge rotates the MPC's `camera_init` velocity using LIO yaw plus `chassis_yaw_offset` and
 projects heading over odometry age plus `rotate_latency`.
 
 Commands are unstamped; both ROS and steady-clock time since receipt must be
 within 150 ms. Odometry must match `odom_frame` and be fresh within 300 ms by
 both clocks. Missing, stale, non-finite or unrepresentable inputs produce a zero
-payload with the speed-control flag cleared; the matching firmware revokes AI
-chassis control. A fresh intentional zero velocity keeps the flag set.
+payload with the `valid` flag cleared; the matching firmware revokes AI
+chassis control. A fresh intentional zero velocity keeps `valid=true`.
 
 MC02 firmware must include the matching HostDataLink, DualBoard and Chassis
 module revisions and both boards must be updated together. Verify the yaw offset and chassis axis convention on

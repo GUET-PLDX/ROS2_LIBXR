@@ -11,7 +11,7 @@ namespace ros2_libxr::wire {
 struct ChassisTarget
 {
   float vx, vy, wz;
-  bool speed;
+  bool valid;  // false revokes the navigation velocity command.
 };
 struct BehaviorData
 {

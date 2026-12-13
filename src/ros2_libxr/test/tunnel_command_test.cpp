@@ -104,7 +104,7 @@ protected:
 
   bool matches(float vx, float vy, float wz = 0.5F) const
   {
-    return command_.speed && std::abs(command_.vx - vx) < 1e-5F && std::abs(command_.vy - vy) < 1e-5F &&
+    return command_.valid && std::abs(command_.vx - vx) < 1e-5F && std::abs(command_.vy - vy) < 1e-5F &&
            std::abs(command_.wz - wz) < 1e-5F;
   }
 
@@ -228,7 +228,7 @@ TEST_F(TunnelCommandTest, GyroSpeedExpiresIndependentlyOfNavigation)
   publish_velocity_ = false;
   EXPECT_TRUE(waitFor(
     [this] {
-      return !command_.speed && command_.wz == 0.0F && !wire_behavior_.gyro;
+      return !command_.valid && command_.wz == 0.0F && !wire_behavior_.gyro;
     },
     true));
 }
@@ -309,7 +309,7 @@ TEST_F(TunnelCommandTest, InvalidNavigationOrOdometryCannotBeRevivedByTunnelStat
   behavior_message_.tunnel_escape_vy = 0.2F;
   behavior_message_.tunnel_prepare_active = true;
   const auto stopped = [this] {
-    return !command_.speed && command_.vx == 0.0F && command_.vy == 0.0F && command_.wz == 0.0F;
+    return !command_.valid && command_.vx == 0.0F && command_.vy == 0.0F && command_.wz == 0.0F;
   };
   for (const double invalid : {static_cast<double>(NAN), static_cast<double>(INFINITY), 100.0}) {
     velocity_message_.linear.x = 1.0;
@@ -371,7 +371,7 @@ TEST_F(TunnelCommandTest, StationaryChassisIgnoresLidarSweepAtWireBoundary)
       },
       true));
     ASSERT_EQ(packet_.size(), LibXR::Topic::PACK_BASE_SIZE + 13);
-    // Literal IEEE754 bytes: vx=1, vy=0, wz=0.5, speed=true.
+    // Literal IEEE754 bytes: vx=1, vy=0, wz=0.5, valid=true.
     const std::array<uint8_t, 13> expected{0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 63, 1};
     EXPECT_TRUE(std::equal(
       expected.begin(), expected.end(), packet_.begin() + sizeof(LibXR::Topic::PackedDataHeader)));
@@ -390,7 +390,7 @@ TEST_F(TunnelCommandTest, TiltedChassisUsesBodyAngularAxesAndMeasurementAge)
   ASSERT_TRUE(waitFor(
     [this] {
       const double predicted = M_PI / 2.0 + output_time_ - last_odom_stamp_ + 0.02;
-      return command_.speed && std::abs(command_.vx - std::cos(predicted)) < 0.005 &&
+      return command_.valid && std::abs(command_.vx - std::cos(predicted)) < 0.005 &&
              std::abs(command_.vy + std::sin(predicted)) < 0.005 && command_.wz == 0.5F;
     },
     true));
@@ -422,7 +422,7 @@ TEST_F(TunnelCommandTest, ChassisRotationAndCombinedMotionPreserveWorldDirection
     EXPECT_NEAR(received.vx, 0.0F, 1e-6F);
     EXPECT_FLOAT_EQ(received.vy, -1.0F);
     EXPECT_FLOAT_EQ(received.wz, 0.5F);
-    EXPECT_TRUE(received.speed);
+    EXPECT_TRUE(received.valid);
   }
 }
 

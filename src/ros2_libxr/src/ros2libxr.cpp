@@ -297,7 +297,7 @@ public:
       d.vx = cmd.vx;
       d.vy = cmd.vy;
       d.wz = cmd.wz;
-      d.speed = valid;
+      d.valid = valid;
       BehaviorData b = last_behavior_;
       if (std::chrono::steady_clock::now() - last_behavior_time_ > 300ms) {
         b.stance = 0;

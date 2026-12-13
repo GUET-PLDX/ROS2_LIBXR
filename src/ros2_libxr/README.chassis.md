@@ -25,7 +25,7 @@ never opens USB or starts hardware threads. It subscribes to the real ROS
 command/odometry interfaces and emits `/chassis/test/nav_packet`
 (`std_msgs/msg/UInt8MultiArray`) every 10 ms. `data` is a complete 30-byte LibXR
 packet, with the 13-byte `ChassisTarget` at offsets 16–28 (`<fffB`: vx, vy, wz,
-speed-valid). This is the exact payload and packet codec used by the USB path.
+valid). This is the exact payload and packet codec used by the USB path.
 The deterministic packet timestamp 123 is a capture fixture, not a hardware
 measurement time. Use current odometry measurement stamps and publish commands
 continuously to exercise the existing timeouts. The standard launch remains
